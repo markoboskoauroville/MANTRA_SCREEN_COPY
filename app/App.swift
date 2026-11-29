@@ -1,6 +1,6 @@
 import AppKit
 
-let VERSION = 36
+let VERSION = 37
 let APP_NAME = "Screen Copy (Mantra)"
 let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 
@@ -43,6 +43,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     let pvValue = label("100 %", size: 12, color: BRIGHT)
     let status = label("", size: 11)
+    /// v37: why there is no sound, above the picture (hidden when the sound goes out normally)
+    let cueLabel = label("", size: 11, color: ACCENT)
     var rotBtn: RoundIconButton!
     // v33 (Marko, 29.11.2026): "action button, when it's green, it means NDI is enabled" and the slider gets "v o l".
     var ndiBtn: WordButton!
@@ -106,6 +108,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         sliderRow = [volLabel, slider, pvValue, rotBtn, ndiBtn]
         for v in sliderRow { root.addSubview(v) }
         root.addSubview(status)
+        cueLabel.wantsLayer = true; cueLabel.drawsBackground = true; cueLabel.backgroundColor = NSColor(white: 0, alpha: 0.65)
+        cueLabel.isHidden = true
+        root.addSubview(cueLabel)
         recBtn = WordButton("REC", target: self, action: #selector(recordClicked))
         pauseRecBtn = WordButton("PAUSE", target: self, action: #selector(pauseRecordingClicked))
         stopRecBtn = WordButton("STOP", target: self, action: #selector(stopRecordingClicked))
@@ -224,6 +229,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             for v in sliderRow { v.isHidden = true }
             for v in recordRow { v.isHidden = true }
             muteBtn.isHidden = true
+            cueLabel.isHidden = true
             return
         }
         tabBar.isHidden = false; hl1.isHidden = false; status.isHidden = false; panel.isHidden = true
@@ -232,6 +238,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         let twoRows = w < 980
         let tabH: CGFloat = 36, bottom: CGFloat = twoRows ? 88 : 56
         tabBar.frame = NSRect(x: 0, y: h - tabH, width: w, height: tabH)
+        cueLabel.frame = NSRect(x: 0, y: h - tabH - 20, width: w, height: 18)
         hl1.frame = NSRect(x: 0, y: bottom, width: w, height: 1)
         let area = NSRect(x: 0, y: bottom + 1, width: w, height: max(0, h - tabH - bottom - 1))
         for t in tabs { t.view.frame = area }
@@ -467,7 +474,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     }
 
     func controlTabs() -> [[String: Any]] {
-        tabs.enumerated().map { i, tab in
+        tabs.enumerated().map { (i, tab) -> [String: Any] in
             [
                 "tab": i + 1,
                 "phone": tab.name,
@@ -477,6 +484,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
                 "ndi": tab.session.ndi.isOn,
                 "ndi_name": tab.session.ndi.publishedName,
                 "vol": self.macVolPercent(tab),
+                "mac_output_alive": AudioHub.shared.outputAlive,
+                "sound_cue": i == self.active ? self.cueLabel.stringValue : "",
                 "level_in_db": tab.session.audio.levelDb,
                 "level_out_db": tab.session.audio.playedDb
             ]
@@ -636,6 +645,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         guard tabs.indices.contains(active) else { return }
         _ = try? setMacVol(tab: active, percent: Int(slider.doubleValue.rounded()))
     }
+    // MARK: sound cue (v37)
+    /// One line above the picture when the active phone's sound does not reach the Mac's speakers, and why.
+    func refreshSoundCue() {
+        var cue = ""
+        if tabs.indices.contains(active) {
+            let t = tabs[active], a = t.session.audio
+            let arriving = Date().timeIntervalSince(a.lastPacketAt) < 2
+            if !AudioHub.shared.outputAlive { cue = "MAC SOUND OUTPUT STOPPED · RESTARTING IT" }
+            else if AudioOut.globalMute { cue = "SPEAKERS MUTED · THE SPEAKER TOP RIGHT TURNS THEM ON" }
+            else if a.muted { cue = "MONITOR OFF · THIS PHONE IS RECORDED, NOT HEARD" }
+            else if macVolPercent(t) == 0 { cue = "VOL 0 · THIS PHONE IS SILENT ON THE MAC" }
+            else if t.session.status == "LIVE" && (!arriving || t.session.audioState.hasPrefix("AUDIO OFF") || t.session.audioState.hasPrefix("AUDIO ERROR")) { cue = "NO SOUND COMES FROM THE PHONE (\(t.session.audioState))" }
+        }
+        if cueLabel.stringValue != cue {
+            cueLabel.stringValue = cue
+            if !cue.isEmpty { logLine("sound cue: \(cue)") }
+        }
+        cueLabel.isHidden = cue.isEmpty || immersive
+    }
+
     // MARK: NDI (v33)
     /// The NDI name of a phone: its name (cleaned, no parentheses) + " Screen Copy", a number added when two phones share a name.
     func ndiName(for t: Tab) -> String {
@@ -959,6 +988,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             permBtn.frame = NSRect(x: root.bounds.width - 148, y: root.bounds.height - 28, width: 104, height: 20)
         }
         refreshStatus()
+        refreshSoundCue()
         paintRotation()
         if immersive && !cursorHidden && Date().timeIntervalSince(lastMouse) > 2 { NSCursor.hide(); cursorHidden = true }
         refreshTabs()
@@ -966,6 +996,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         if Date().timeIntervalSince(lastRecordStatusWrite) >= 1 { writeRecordStatus() }
         if Date().timeIntervalSince(lastLog) > 5 {
             lastLog = Date()
+            logLine(AudioHub.shared.statsLine())
             for t in tabs { logLine("\(t.title): \(t.session.status) \(t.session.width)x\(t.session.height) frames \(t.session.framesTotal) fps \(t.session.fps) \(t.session.audioState) packets \(t.session.audio.packets) level \(Int(t.session.audio.levelDb)) dB VOL \(macVolPercent(t)) % played \(Int(t.session.audio.playedDb)) dB \(t.session.audio.statsLine()) \(t.session.ndi.statsLine())") }
         }
     }

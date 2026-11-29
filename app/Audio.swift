@@ -1,26 +1,122 @@
 import Foundation
 import AVFoundation
 
-/// One shared engine plays every phone's sound through the Mac's current output. Each tab has its own player node
-/// (own volume and mute). Phone audio arrives as raw 16-bit 48 kHz stereo (scrcpy audio_codec=raw), so nothing is decoded.
+import CoreAudio
+
+/// One shared engine plays every phone's sound through the Mac's current DEFAULT output. Each tab has its own source node.
+/// v37 (Marko, 29.11.2026: "I play my bells and I don't have sound on the computer"): an AVAudioEngine STOPS by itself on a
+/// configuration change (output device changed, unplugged, sample rate) and stays silent; v36 and earlier never restarted it
+/// (seen: the render stopped at 10:01:30 and the phones' sound kept arriving for two hours, unheard). Now the engine is
+/// rebuilt (new engine, every node re-attached) on AVAudioEngineConfigurationChange, when the Mac's default output device
+/// changes, and by a watchdog when the render has not run for 1.5 s. The app follows the default output; it never sets it.
 final class AudioHub {
     static let shared = AudioHub()
-    let engine = AVAudioEngine()
+    private(set) var engine = AVAudioEngine()
     let queue = DispatchQueue(label: "audio.hub")
     var started = false
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!
+    private var nodes: [AVAudioNode] = []            // queue only
+    private var observer: NSObjectProtocol?
+    private var watchdog: DispatchSourceTimer?
+    private var lastRebuild = Date.distantPast
+    private var pendingRebuild = false
+    /// set by every render callback (any phone); the watchdog and the on-screen cue read it
+    static var lastRenderNs: UInt64 = 0
+    private(set) var rebuilds = 0
+    private(set) var deviceName = "?"
+
+    init() {
+        observe(engine)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue) { [weak self] _, _ in
+            self?.rebuild("the Mac's default output changed to \(AudioHub.defaultOutputName())")
+        }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 2, repeating: .milliseconds(500))
+        t.setEventHandler { [weak self] in self?.check() }
+        t.resume(); watchdog = t
+    }
+
+    /// The sound really goes out: the render ran in the last 1.5 s (or no phone has sound yet).
+    var outputAlive: Bool {
+        let n = queue.sync { nodes.count }
+        if n == 0 || !started { return true }
+        return DispatchTime.now().uptimeNanoseconds &- AudioHub.lastRenderNs < 1_500_000_000
+    }
+
+    static func defaultOutputName() -> String {
+        var id = AudioObjectID(0); var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr else { return "?" }
+        var name: Unmanaged<CFString>?
+        var nsize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var naddr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(id, &naddr, 0, nil, &nsize, &name) == noErr, let n = name else { return "?" }
+        return n.takeRetainedValue() as String
+    }
+
+    private func observe(_ e: AVAudioEngine) {
+        if let o = observer { NotificationCenter.default.removeObserver(o) }
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self] _ in
+            self?.queue.async { self?.rebuild("engine configuration change") }
+        }
+    }
 
     func attach(_ node: AVAudioNode) {
         queue.sync {
+            nodes.append(node)
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
             if !started || !engine.isRunning {
-                do { try engine.start(); started = true } catch { logLine("audio engine start failed: \(error)") }
+                do { try engine.start(); started = true; deviceName = AudioHub.defaultOutputName(); AudioHub.lastRenderNs = DispatchTime.now().uptimeNanoseconds; logLine("audio: engine started, output \(deviceName)") }
+                catch { logLine("audio engine start failed: \(error)") }
             }
         }
     }
     func detach(_ node: AVAudioNode) {
-        queue.sync { engine.detach(node) }
+        queue.sync { nodes.removeAll { $0 === node }; engine.detach(node) }
+    }
+
+    /// queue only. At most one rebuild per second; a second cause inside that second is done right after it.
+    private func rebuild(_ why: String) {
+        if nodes.isEmpty { return }
+        let since = Date().timeIntervalSince(lastRebuild)
+        if since < 1 {
+            if !pendingRebuild { pendingRebuild = true; queue.asyncAfter(deadline: .now() + (1 - since)) { [weak self] in self?.pendingRebuild = false; self?.rebuild(why) } }
+            return
+        }
+        lastRebuild = Date()
+        let old = engine
+        old.stop()
+        for n in nodes { old.detach(n) }
+        let e = AVAudioEngine()
+        engine = e
+        observe(e)
+        for n in nodes { e.attach(n); e.connect(n, to: e.mainMixerNode, format: format) }
+        rebuilds += 1
+        AudioHub.lastRenderNs = DispatchTime.now().uptimeNanoseconds
+        do {
+            try e.start(); started = true; deviceName = AudioHub.defaultOutputName()
+            logLine("audio: engine rebuilt (\(why)), output now \(deviceName), \(nodes.count) phones, rebuild #\(rebuilds)")
+        } catch {
+            logLine("audio: engine could not start after \(why): \(error) (tried again by the watchdog)")
+        }
+    }
+
+    /// queue, every 0.5 s: the render must run while phones are attached.
+    private func check() {
+        if nodes.isEmpty { return }
+        let quiet = DispatchTime.now().uptimeNanoseconds &- AudioHub.lastRenderNs
+        if !engine.isRunning || quiet > 1_500_000_000 {
+            rebuild(engine.isRunning ? "no render for \(quiet / 1_000_000) ms" : "engine not running")
+        }
+    }
+
+    func statsLine() -> String {
+        let alive = DispatchTime.now().uptimeNanoseconds &- AudioHub.lastRenderNs < 1_500_000_000
+        return "audio out: \(deviceName) running \(engine.isRunning) rendering \(alive) rebuilds \(rebuilds)"
     }
 }
 
@@ -209,6 +305,7 @@ final class AudioOut {
     }
 
     private func render(_ frames: Int, _ abl: UnsafeMutablePointer<AudioBufferList>) {
+        AudioHub.lastRenderNs = DispatchTime.now().uptimeNanoseconds
         let bufs = UnsafeMutableAudioBufferListPointer(abl)
         guard bufs.count >= 2, let pl = bufs[0].mData?.assumingMemoryBound(to: Float.self), let pr = bufs[1].mData?.assumingMemoryBound(to: Float.self) else { return }
         let gain: Float = (muted || AudioOut.globalMute) ? 0 : volume
