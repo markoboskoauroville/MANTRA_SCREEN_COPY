@@ -95,3 +95,7 @@
 "in the future connect to the virtual pixel using our remote connection app for phones ... Screen copy mantra. Please switch the application and then update code using Microsoft Code Agent so it can record the screen. chord, you build in recorder and on the tab there will be a red dot blinking on the tab at the top it means it's recording the sound and you can after each song you can stop recording pause it rename and go to the next one"
 
 (Dictation: "record the screen. chord" = record the SOUND.)
+
+## 29.11.2026, Marko, v33: NDI output per phone, NDI action button, VOL label
+
+"Every phone existing there, as I'm connecting to it, it will have NDI output. So image and video is there to be sent over NDI. So I can share it through OBS and then stream it online. So NDI output and also action button, when it's green, it means NDI is enabled, NDI disabled down there in action part. And also there is a slider down there which basically controls sound level... It's not labeled. Just put it three letters, v o l ... and then people understand what's going on."
