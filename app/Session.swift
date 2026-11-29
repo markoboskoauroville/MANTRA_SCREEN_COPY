@@ -17,6 +17,8 @@ final class Session {
     private var fwdPort = 0
     let layer = AVSampleBufferDisplayLayer()
     let audio = AudioOut()
+    /// v33: this phone as an NDI source (its own decoder, independent of the window)
+    let ndi = NdiOut()
     var onChange: (() -> Void)?                // status or size changed (called on the main queue)
     private(set) var status = "CONNECTING"
     private(set) var width = 0
@@ -50,6 +52,16 @@ final class Session {
         self.routes = routes
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = NSColorBlack
+        ndi.needKeyframe = { [weak self] in self?.sendResetVideo() }
+        let n = ndi
+        audio.ndiTap = { [weak n] bytes in n?.audio(bytes) }
+    }
+
+    /// v33: the NDI button of this phone. Returns false when the NDI runtime is missing or the source could not be made.
+    @discardableResult
+    func setNdi(_ on: Bool, name: String) -> Bool {
+        ndi.setLive(status == "LIVE")
+        return ndi.set(on, name: name)
     }
 
     func start() {
@@ -77,10 +89,12 @@ final class Session {
         running = false
         teardown()
         audio.close()
+        ndi.shutdown()
     }
 
     private func set(_ s: String) {
         status = s
+        ndi.setLive(s == "LIVE")
         DispatchQueue.main.async { self.onChange?() }
     }
 
@@ -264,7 +278,7 @@ final class Session {
             let size = Int(be32(h, 8))
             guard size >= 0, size < 20_000_000, let payload = readFully(fd, size) else { return }
             let pts = (Int64(flags & 0x1f) << 56) | (Int64(h[1]) << 48) | (Int64(h[2]) << 40) | (Int64(h[3]) << 32) | (Int64(h[4]) << 24) | (Int64(h[5]) << 16) | (Int64(h[6]) << 8) | Int64(h[7])
-            handleVideo(payload, pts: pts)
+            handleVideo(payload, pts: pts, key: flags & 0x20 != 0)
         }
     }
 
@@ -287,7 +301,7 @@ final class Session {
         return r
     }
 
-    private func handleVideo(_ d: [UInt8], pts: Int64) {
+    private func handleVideo(_ d: [UInt8], pts: Int64, key: Bool) {
         var vcl: [ArraySlice<UInt8>] = []
         var newParams = false
         for n in splitNals(d) {
@@ -319,6 +333,7 @@ final class Session {
         }
         if layer.status == .failed { layer.flush(); sendResetVideo() }
         layer.enqueue(sample)
+        if ndi.isOn { ndi.video(sample, key: key || vcl.contains { ($0.first ?? 0) & 0x1f == 5 }) }
         framesTotal += 1; fpsCount += 1
         lastFrameAt = Date()
         if Date().timeIntervalSince(fpsStart) >= 1 {

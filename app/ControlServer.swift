@@ -193,7 +193,7 @@ final class ControlServer {
                 state = DispatchQueue.main.sync { controller.recordStatusEntries() }
             default:
                 if ["/record/start", "/record/pause", "/record/resume", "/record/stop", "/record/next",
-                    "/record/rename", "/record/monitor", "/tab/select", "/tap", "/key", "/text"].contains(path) {
+                    "/record/rename", "/record/monitor", "/tab/select", "/tap", "/key", "/text", "/ndi"].contains(path) {
                     throw ControlActionError.methodNotAllowed("endpoint requires POST")
                 }
                 throw ControlActionError.notFound("unknown endpoint")
@@ -228,6 +228,12 @@ final class ControlServer {
                     throw ControlActionError.badRequest("on must be true or false")
                 }
                 result["recording"] = try DispatchQueue.main.sync { try controller.recordMonitor(tab: index, on: on) }
+            case "/ndi":
+                let index = try targetTab(body, controller: controller)
+                guard let on = body["on"] as? Bool else {
+                    throw ControlActionError.badRequest("on must be true or false")
+                }
+                result["ndi"] = try DispatchQueue.main.sync { try controller.setNdi(tab: index, on: on) }
             case "/tab/select":
                 guard let number = body["tab"] as? Int, number > 0 else {
                     throw ControlActionError.badRequest("tab must be a positive 1-based integer")

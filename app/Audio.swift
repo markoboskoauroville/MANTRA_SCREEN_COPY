@@ -77,6 +77,8 @@ final class OpusDecoder {
 /// (a burst after a stall) is trimmed to target + 100 ms so the sound stays live; never more than 2 s are held.
 final class AudioOut {
     let recorder = Recorder()
+    /// v33: the phone's sound to its NDI source, as received (before the Mac's mute, monitor and volume)
+    var ndiTap: (([UInt8]) -> Void)?
     private let lock = NSLock()
     private let cap = 96000
     private var ringL = [Float](repeating: 0, count: 96000), ringR = [Float](repeating: 0, count: 96000)
@@ -140,6 +142,7 @@ final class AudioOut {
         let frames = bytes.count / 4
         if frames == 0 { return }
         recorder.write(bytes)
+        ndiTap?(bytes)
         if !attached { AudioHub.shared.attach(src); attached = true }
         var l = [Float](repeating: 0, count: frames), r = [Float](repeating: 0, count: frames)
         var sum: Double = 0, sumL: Double = 0, sumR: Double = 0

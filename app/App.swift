@@ -1,7 +1,8 @@
 import AppKit
 
-let VERSION = 32
+let VERSION = 33
 let APP_NAME = "Screen Copy (Mantra)"
+let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 
 final class Tab {
     let phoneId: String
@@ -43,6 +44,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     let pvValue = label("— / —", size: 12, color: BRIGHT)
     let status = label("", size: 11)
     var rotBtn: RoundIconButton!
+    // v33 (Marko, 29.11.2026): "action button, when it's green, it means NDI is enabled" and the slider gets "v o l".
+    var ndiBtn: WordButton!
+    let volLabel = label("VOL", size: 11, color: DIM)
     var timer: Timer?
     var lastLog = Date()
     var lastFdLog = Date.distantPast
@@ -97,7 +101,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         slider.isContinuous = true
         slider.setAccessibilityLabel("Phone volume")
         rotBtn = RoundIconButton(target: self, action: #selector(toggleRotation))
-        sliderRow = [slider, pvValue, rotBtn]
+        volLabel.setAccessibilityLabel("VOL, the phone's own volume")
+        volLabel.toolTip = "VOL: the phone's own media volume (its speaker). The sound on this Mac and over NDI is taken before it."
+        ndiBtn = WordButton("NDI", target: self, action: #selector(ndiClicked))
+        ndiBtn.normal = DIM
+        sliderRow = [volLabel, slider, pvValue, rotBtn, ndiBtn]
         for v in sliderRow { root.addSubview(v) }
         root.addSubview(status)
         recBtn = WordButton("REC", target: self, action: #selector(recordClicked))
@@ -223,7 +231,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         tabBar.isHidden = false; hl1.isHidden = false; status.isHidden = false; panel.isHidden = true
         for v in sliderRow { v.isHidden = false }
         for v in recordRow { v.isHidden = false }
-        let twoRows = w < 900
+        let twoRows = w < 980
         let tabH: CGFloat = 36, bottom: CGFloat = twoRows ? 88 : 56
         tabBar.frame = NSRect(x: 0, y: h - tabH, width: w, height: tabH)
         hl1.frame = NSRect(x: 0, y: bottom, width: w, height: 1)
@@ -300,6 +308,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         t.view.showNote("CONNECTING")
         layoutAll()
         t.session.start()
+        // v33: NDI is on for every phone unless it was switched off for that phone (remembered per phone)
+        if UserDefaults.standard.object(forKey: "ndi.\(phoneId)") as? Bool ?? true { _ = applyNdi(t, on: true) }
         save()
         if sel { select(tabs.count - 1) }
         refreshRecordUI()
@@ -333,7 +343,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         applyAudio()
         lastUserVol = .distantPast; lastVolPoll = .distantPast; pollVolume()
         recordNameField.stringValue = tabs[i].nextRecordingName
-        refreshTabs(); refreshStatus(); refreshRecordUI()
+        refreshTabs(); refreshStatus(); refreshRecordUI(); paintNdi()
         window.makeFirstResponder(t.view)
     }
 
@@ -464,7 +474,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
                 "phone": tab.name,
                 "serial": tab.session.serial,
                 "connected": tab.session.status == "LIVE",
-                "active": i == active
+                "active": i == active,
+                "ndi": tab.session.ndi.isOn,
+                "ndi_name": tab.session.ndi.publishedName
             ]
         }
     }
@@ -657,6 +669,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             let r = self?.getVol(ser)
             DispatchQueue.main.async { self?.volBusy = false; if let r = r, self?.tabs.indices.contains(self?.active ?? 0) == true, self?.tabs[self!.active].session.serial == ser { self?.show(r) } }
         }
+    }
+
+    // MARK: NDI (v33)
+    /// The NDI name of a phone: its name (cleaned, no parentheses) + " Screen Copy", a number added when two phones share a name.
+    func ndiName(for t: Tab) -> String {
+        let base = NdiOut.cleanName(t.name)
+        let before = tabs.prefix(while: { $0 !== t }).filter { NdiOut.cleanName($0.name) == base }.count
+        return base + " Screen Copy" + (before > 0 ? " \(before + 1)" : "")
+    }
+    /// Switches one phone's source; the choice is remembered for that phone.
+    @discardableResult
+    func applyNdi(_ t: Tab, on: Bool) -> Bool {
+        UserDefaults.standard.set(on, forKey: "ndi.\(t.phoneId)")
+        let name = on ? ndiName(for: t) : t.session.ndi.publishedName
+        let ok = t.session.setNdi(on, name: name)
+        if on && !ok { logLine("ndi \(t.name): could not switch on (runtime \(NdiRuntime.shared.path.isEmpty ? "missing" : NdiRuntime.shared.path))") }
+        paintNdi()
+        return ok
+    }
+    @objc func ndiClicked() {
+        guard tabs.indices.contains(active) else { return }
+        let t = tabs[active]
+        applyNdi(t, on: !t.session.ndi.isOn)
+    }
+    func setNdi(tab index: Int, on: Bool) throws -> [String: Any] {
+        guard tabs.indices.contains(index) else { throw ControlActionError.notFound("unknown tab \(index + 1)") }
+        let t = tabs[index]
+        if !applyNdi(t, on: on) { throw ControlActionError.conflict("NDI could not start: no NDI runtime (install NDI Tools)") }
+        return ["tab": index + 1, "phone": t.name, "ndi": t.session.ndi.isOn, "ndi_name": t.session.ndi.publishedName]
+    }
+    func paintNdi() {
+        guard ndiBtn != nil else { return }
+        guard tabs.indices.contains(active) else { ndiBtn.normal = DIM; ndiBtn.isEnabled = false; return }
+        ndiBtn.isEnabled = true
+        let n = tabs[active].session.ndi
+        let on = n.isOn
+        ndiBtn.normal = on ? NDI_GREEN : DIM
+        ndiBtn.setAccessibilityLabel(on ? "NDI on" : "NDI off")
+        ndiBtn.toolTip = on ? "NDI on: this phone is the NDI source \(n.publishedName). Click to switch it off." :
+            (NdiRuntime.shared.path.isEmpty && UserDefaults.standard.bool(forKey: "ndi.\(tabs[active].phoneId)") ? "NDI off: no NDI runtime on this Mac (install NDI Tools)." : "NDI off. Click to send this phone as an NDI source (OBS, vMix).")
     }
 
     func paintMute() {
@@ -950,7 +1002,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         if Date().timeIntervalSince(lastRecordStatusWrite) >= 1 { writeRecordStatus() }
         if Date().timeIntervalSince(lastLog) > 5 {
             lastLog = Date()
-            for t in tabs { logLine("\(t.title): \(t.session.status) \(t.session.width)x\(t.session.height) frames \(t.session.framesTotal) fps \(t.session.fps) \(t.session.audioState) packets \(t.session.audio.packets) level \(Int(t.session.audio.levelDb)) dB \(t.session.audio.statsLine())") }
+            for t in tabs { logLine("\(t.title): \(t.session.status) \(t.session.width)x\(t.session.height) frames \(t.session.framesTotal) fps \(t.session.fps) \(t.session.audioState) packets \(t.session.audio.packets) level \(Int(t.session.audio.levelDb)) dB \(t.session.audio.statsLine()) \(t.session.ndi.statsLine())") }
         }
     }
 
@@ -1006,7 +1058,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             if u.host == "volume", let n = Int(u.lastPathComponent) { setPhoneVolume(n) }
             if u.host == "audiorec", let n = Int(u.lastPathComponent), tabs.indices.contains(active) { tabs[active].session.audio.startRecording(seconds: max(1, min(120, n))) }
             if u.host == "jitter", let n = Int(u.lastPathComponent) { for t in tabs { t.session.audio.setFixedTarget(ms: n) } }
-            if u.host == "mute" { muteClicked() }          // test hook: the same as a press on the speaker
+            if u.host == "mute" { muteClicked() }
+            // test hook: screencopy://ndi = one press on the NDI button; screencopy://ndi/on or /off for the active tab
+            if u.host == "ndi", tabs.indices.contains(active) {
+                let arg = u.lastPathComponent
+                if arg == "on" || arg == "off" { _ = applyNdi(tabs[active], on: arg == "on") } else { ndiClicked() }
+            }          // test hook: the same as a press on the speaker
             if u.host == "rotate" { toggleRotation() }          // test hook: the same as a press on the button
             // test hook: screencopy://tap/<x>/<y> in phone pixels = one Mac click on the active tab (down, 80 ms, up)
             if u.host == "tap", u.pathComponents.count >= 3, let x = Int(u.pathComponents[1]), let y = Int(u.pathComponents[2]), tabs.indices.contains(active) {
