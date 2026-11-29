@@ -38,3 +38,8 @@
 - A real-signal test needs a known source that does not go through the speaker: a test-tone hook that replaces the received packets in place (same sizes, same timing) measures meters, player and NDI exactly, with VOL 0 nothing is heard.
 - Phones as tone sources are hard: a PIN-locked, dozing phone ignores setStreamVolume and volume keys (logged, not applied), and Termux (targetSdk 28) is excluded from AudioPlaybackCapture. Read the volume back BEFORE any tone: on 29.11.2026 two test tones played from the Nothing's speaker at 16/16 because the set to 0 had not applied.
 - `dumpsys audio` mFixedVolumeDevices containing 0x8000 = REMOTE_SUBMIX is fixed volume: the scrcpy playback-capture copy is not scaled by the phone's media volume.
+
+## v37-v38 (29.11.2026): silent Mac output
+- AVAudioEngine stops itself on any configuration change (device switched, unplugged, sample rate) and posts AVAudioEngineConfigurationChange; if nobody restarts it the app is silent forever while everything else (meters, NDI, recorder) looks alive. Rebuild on the notification, on a default-output change, and with a watchdog on the render timestamp.
+- Diagnose before restarting: received level vs played level and the jitter depth (0 with trims rising = the render stopped) told the whole story; a restart would have erased it.
+- A test hook that stops the engine without a notification proves the watchdog without touching anyone's audio devices.
