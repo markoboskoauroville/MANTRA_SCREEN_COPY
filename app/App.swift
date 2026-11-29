@@ -1,6 +1,6 @@
 import AppKit
 
-let VERSION = 34
+let VERSION = 35
 let APP_NAME = "Screen Copy (Mantra)"
 let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 

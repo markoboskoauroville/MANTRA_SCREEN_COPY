@@ -101,3 +101,5 @@
 "Every phone existing there, as I'm connecting to it, it will have NDI output. So image and video is there to be sent over NDI. So I can share it through OBS and then stream it online. So NDI output and also action button, when it's green, it means NDI is enabled, NDI disabled down there in action part. And also there is a slider down there which basically controls sound level... It's not labeled. Just put it three letters, v o l ... and then people understand what's going on."
 
 (v34, 29.11.2026, same request: v33 was released and installed, then the NDI sound was measured arriving in bursts; v34 paces it. A new whole number because v33 had left the machine.)
+
+(v35, 29.11.2026, same request: with no receiver connected a source neither decodes nor sends; three sources cost about 37 % of a core for nobody in v34.)

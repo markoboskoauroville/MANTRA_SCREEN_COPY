@@ -11,6 +11,7 @@
 // v34: the phone's sound packets arrive in bursts (picture and sound share one adb connection), so the sound goes through
 // a small buffer paced by the Mac's clock (100 ms on USB / Wi-Fi, 300 ms on Tailscale) and the picture is held back by
 // the same time, so lips and sound stay together. Cost: that much latency on the NDI output (the window is not delayed).
+// v35: while no receiver is connected (NDIlib_send_get_no_connections), nothing is decoded or sent; the source stays listed.
 //
 // The NDI runtime that NDI Tools installs (/usr/local/lib/libndi.dylib) is loaded with dlopen, as Meditation Room and
 // Sound Link do: no NDI SDK file is in this public repository and nothing of NDI is bundled in the release. Full NDI
@@ -43,6 +44,8 @@ final class NdiRuntime {
     typealias FDestroy = @convention(c) (UnsafeMutableRawPointer) -> Void
     typealias FSourceName = @convention(c) (UnsafeMutableRawPointer) -> UnsafeRawPointer?
     typealias FVersion = @convention(c) () -> UnsafePointer<CChar>?
+    typealias FConnections = @convention(c) (UnsafeMutableRawPointer, UInt32) -> Int32
+    private(set) var fConnections: FConnections?
     private(set) var fCreate: FCreate?
     private(set) var fVideo: FSend?
     private(set) var fAudio: FSend?
@@ -71,6 +74,7 @@ final class NdiRuntime {
             guard ini() else { logLine("ndi: NDIlib_initialize refused (\(p))"); continue }
             fCreate = c; fVideo = v; fAudio = a; fDestroy = d
             fName = sym("NDIlib_send_get_source_name", FSourceName.self)
+            fConnections = sym("NDIlib_send_get_no_connections", FConnections.self)
             var ver = "?"
             if let fv = sym("NDIlib_version", FVersion.self), let s = fv() { ver = String(cString: s) }
             path = p
@@ -94,6 +98,7 @@ final class NdiOut {
     // under lock
     private var _on = false
     private var _live = false
+    private var _receivers = 0                  // receivers connected now; 0 = nothing is decoded or sent (v34)
     private var _published = ""
     private var latest: CVPixelBuffer?
     private var fresh = false
@@ -202,7 +207,7 @@ final class NdiOut {
     // MARK: video in (the Session's video thread)
     func video(_ sample: CMSampleBuffer, key: Bool) {
         lock.lock()
-        guard _on else { lock.unlock(); return }
+        guard _on, _receivers > 0 else { lock.unlock(); return }
         if dropping {
             if !key { drops += 1; lock.unlock(); return }
             dropping = false
@@ -285,6 +290,19 @@ final class NdiOut {
     private func tick() {
         guard let s = sender, let fv = NdiRuntime.shared.fVideo else { return }
         tickN += 1
+        // nobody receives: nothing is decoded or sent (the runtime would compress every frame for nobody). A receiver
+        // that connects gets a fresh key frame from the phone at once.
+        let conns = Int(NdiRuntime.shared.fConnections?(s, 0) ?? 1)
+        lock.lock()
+        let before = _receivers
+        _receivers = conns
+        if conns == 0 { frames = []; latest = nil; fresh = false; aCount = 0; aPrimed = false }
+        lock.unlock()
+        if conns != before {
+            logLine("ndi '\(publishedName)': \(conns) receiver\(conns == 1 ? "" : "s") connected")
+            if before == 0 && conns > 0 { decodeQ.async { self.waitKey = true }; needKeyframe() }
+        }
+        if conns == 0 { lastTickNs = 0; return }
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let dt = lastTickNs == 0 ? 0 : Double(nowNs &- lastTickNs) / 1e9
         lastTickNs = nowNs
@@ -335,7 +353,7 @@ final class NdiOut {
         let n = bytes.count / 4
         if n == 0 { return }
         lock.lock(); defer { lock.unlock() }
-        guard _on else { return }
+        guard _on, _receivers > 0 else { return }
         lastAudioIn = DispatchTime.now().uptimeNanoseconds
         if aCount + n > aCap { let d = aCount + n - aCap; aHead = (aHead + d) % aCap; aCount -= d }
         var w = (aHead + aCount) % aCap
@@ -387,7 +405,7 @@ final class NdiOut {
     func statsLine() -> String {
         lock.lock(); defer { lock.unlock() }
         guard _on else { return "ndi off" }
-        let s = "ndi '\(_published)' \(sizeW)x\(sizeH) decoded \(decoded) sent \(sentNew) repeated \(repeats) black \(blacks) audio frames \(audioFrames) buffer \(aCount / 48)/\(aTarget / 48) ms underruns \(aUnderruns) trims \(aTrims) errors \(decodeErrors) drops \(drops)"
+        let s = "ndi '\(_published)' receivers \(_receivers) \(sizeW)x\(sizeH) decoded \(decoded) sent \(sentNew) repeated \(repeats) black \(blacks) audio frames \(audioFrames) buffer \(aCount / 48)/\(aTarget / 48) ms underruns \(aUnderruns) trims \(aTrims) errors \(decodeErrors) drops \(drops)"
         aUnderruns = 0; aTrims = 0
         decoded = 0; sentNew = 0; repeats = 0; blacks = 0; audioFrames = 0; decodeErrors = 0; drops = 0
         return s
