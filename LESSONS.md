@@ -32,3 +32,9 @@
 - The NDI runtime compresses every frame even when nobody watches (three phone sources cost about a third of a core for nobody). Ask NDIlib_send_get_no_connections every tick, skip decode and send at 0, ask the phone for a key frame (RESET_VIDEO) when a receiver arrives.
 - RESET_VIDEO to a dozing phone gives no frame: a receiver of a phone with its screen off sees black until the screen wakes.
 - dlopen the runtime that NDI Tools installed and declare the few structs yourself: the build stays public and no SDK file is redistributed (as Meditation Room and Sound Link).
+
+## v36 (29.11.2026): sound routing
+- Ask what a slider controls before building it: VOL was the phone's own volume since v8 (Marko's earlier wish); for presenting online he wants VOL on the Mac only and every send (NDI, recorder) pre-fader. Keep the taps before every fader, in feed().
+- A real-signal test needs a known source that does not go through the speaker: a test-tone hook that replaces the received packets in place (same sizes, same timing) measures meters, player and NDI exactly, with VOL 0 nothing is heard.
+- Phones as tone sources are hard: a PIN-locked, dozing phone ignores setStreamVolume and volume keys (logged, not applied), and Termux (targetSdk 28) is excluded from AudioPlaybackCapture. Read the volume back BEFORE any tone: on 29.11.2026 two test tones played from the Nothing's speaker at 16/16 because the set to 0 had not applied.
+- `dumpsys audio` mFixedVolumeDevices containing 0x8000 = REMOTE_SUBMIX is fixed volume: the scrcpy playback-capture copy is not scaled by the phone's media volume.
