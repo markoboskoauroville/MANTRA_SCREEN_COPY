@@ -9,7 +9,9 @@ description: Screen Copy (Mantra), the Mac app that mirrors Marko's Android phon
 - Log: ~/Library/Logs/ScreenCopyMantra.log. Test hooks: `open -g screencopy://tab/N`, `screencopy://rotate` (one press), `screencopy://volume/N`.
 - A Wi-Fi phone with "No route to host" = the shared adb server has no Local Network permission: the app's relay (app/Relay.swift) handles it; never kill the shared adb server (Connection Keeper).
 - Rotation: one press = one turn; presses wait until the picture turned; fixed-to-user-rotation holds landscape; auto-rotate off while connected, restored on quit.
+- NDI (v33+): every tab is an NDI source "<phone> Screen Copy" (app/Ndi.swift, own decoder, 30 Hz, paced phone sound, idle without receivers); check with `python3 ~/Developer/MANTRA_NDI/scripts/ndi_probe.py --source "<phone> Screen Copy" --seconds 30`; switch with POST /ndi {tab, on} or screencopy://ndi/on|off.
 - Stress test before calling it done: six fast rotate presses (= one turn), one press back, a route cut (`adb disconnect <route>`, back in seconds), readback of `dumpsys window displays | grep mCurrentRotation` on each phone; both phones left portrait.
 
 ## Run log
 - 14.11.2026 v21: Wi-Fi relay, rotation seen through, auto-rotate off while connected; stress-tested on Nothing (USB) and Pixel (Wi-Fi relay).
+- 29.11.2026 v33-v35: NDI output per phone, NDI button (green = on), VOL label; probe 30/30 OK on Pixel, Nothing, emulator; reconnect kept the receiver.
