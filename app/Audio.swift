@@ -114,6 +114,10 @@ final class AudioHub {
         }
     }
 
+    /// test hook (screencopy://audiostop): stop the engine as macOS does on a device change, without any notification;
+    /// the watchdog must bring the sound back within about 2 s.
+    func simulateStop() { queue.async { self.engine.stop(); logLine("audio: engine stopped by the test hook") } }
+
     func statsLine() -> String {
         let alive = DispatchTime.now().uptimeNanoseconds &- AudioHub.lastRenderNs < 1_500_000_000
         return "audio out: \(deviceName) running \(engine.isRunning) rendering \(alive) rebuilds \(rebuilds)"

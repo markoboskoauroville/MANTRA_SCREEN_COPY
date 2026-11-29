@@ -1,6 +1,6 @@
 import AppKit
 
-let VERSION = 37
+let VERSION = 38
 let APP_NAME = "Screen Copy (Mantra)"
 let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 
@@ -1060,6 +1060,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             if u.host == "audiorec", let n = Int(u.lastPathComponent), tabs.indices.contains(active) { tabs[active].session.audio.startRecording(seconds: max(1, min(120, n))) }
             if u.host == "jitter", let n = Int(u.lastPathComponent) { for t in tabs { t.session.audio.setFixedTarget(ms: n) } }
             if u.host == "mute" { muteClicked() }
+            if u.host == "audiostop" { AudioHub.shared.simulateStop() }      // test hook: the engine stops as on a device change
             // test hook: screencopy://ndi = one press on the NDI button; screencopy://ndi/on or /off for the active tab
             if u.host == "ndi", tabs.indices.contains(active) {
                 let arg = u.lastPathComponent
