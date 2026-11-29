@@ -193,7 +193,7 @@ final class ControlServer {
                 state = DispatchQueue.main.sync { controller.recordStatusEntries() }
             default:
                 if ["/record/start", "/record/pause", "/record/resume", "/record/stop", "/record/next",
-                    "/record/rename", "/record/monitor", "/tab/select", "/tap", "/key", "/text", "/ndi"].contains(path) {
+                    "/record/rename", "/record/monitor", "/tab/select", "/tap", "/key", "/text", "/ndi", "/vol", "/testtone"].contains(path) {
                     throw ControlActionError.methodNotAllowed("endpoint requires POST")
                 }
                 throw ControlActionError.notFound("unknown endpoint")
@@ -234,6 +234,16 @@ final class ControlServer {
                     throw ControlActionError.badRequest("on must be true or false")
                 }
                 result["ndi"] = try DispatchQueue.main.sync { try controller.setNdi(tab: index, on: on) }
+            case "/vol":
+                let index = try targetTab(body, controller: controller)
+                let percent = try requiredInt("percent", body)
+                result["vol"] = try DispatchQueue.main.sync { try controller.setMacVol(tab: index, percent: percent) }
+            case "/testtone":
+                let index = try targetTab(body, controller: controller)
+                let db = (body["dbfs"] as? Double) ?? Double((body["dbfs"] as? Int) ?? -20)
+                let secs = (body["seconds"] as? Double) ?? Double((body["seconds"] as? Int) ?? 10)
+                DispatchQueue.main.sync { controller.tabs[index].session.audio.testTone(dbfs: db, seconds: secs) }
+                result["testtone"] = ["tab": index + 1, "dbfs": db, "seconds": secs]
             case "/tab/select":
                 guard let number = body["tab"] as? Int, number > 0 else {
                     throw ControlActionError.badRequest("tab must be a positive 1-based integer")

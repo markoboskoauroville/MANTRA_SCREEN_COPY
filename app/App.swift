@@ -1,6 +1,6 @@
 import AppKit
 
-let VERSION = 35
+let VERSION = 36
 let APP_NAME = "Screen Copy (Mantra)"
 let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 
@@ -41,7 +41,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     let hl1 = hairline()
     var sliderRow: [NSView] = []
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
-    let pvValue = label("— / —", size: 12, color: BRIGHT)
+    let pvValue = label("100 %", size: 12, color: BRIGHT)
     let status = label("", size: 11)
     var rotBtn: RoundIconButton!
     // v33 (Marko, 29.11.2026): "action button, when it's green, it means NDI is enabled" and the slider gets "v o l".
@@ -54,9 +54,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     var closedIds = Set<String>()
     var lastMouse = Date()
     var cursorHidden = false
-    var lastUserVol = Date.distantPast
-    var volBusy = false
-    var lastVolPoll = Date.distantPast
     let muteBtn = NSButton(title: "", target: nil, action: nil)
     var meterTimer: Timer?
     let permBtn = NSButton(title: "", target: nil, action: nil)
@@ -99,10 +96,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
 
         slider.target = self; slider.action = #selector(volumeChanged)
         slider.isContinuous = true
-        slider.setAccessibilityLabel("Phone volume")
+        slider.minValue = 0; slider.maxValue = 100; slider.doubleValue = 100
+        slider.setAccessibilityLabel("VOL, this phone's sound on this Mac")
         rotBtn = RoundIconButton(target: self, action: #selector(toggleRotation))
         volLabel.setAccessibilityLabel("VOL, the phone's own volume")
-        volLabel.toolTip = "VOL: the phone's own media volume (its speaker). The sound on this Mac and over NDI is taken before it."
+        volLabel.toolTip = "VOL: how loud this phone sounds on this Mac's speakers. It never changes the phone's own volume, and NDI always gets the phone's sound at full level."
         ndiBtn = WordButton("NDI", target: self, action: #selector(ndiClicked))
         ndiBtn.normal = DIM
         sliderRow = [volLabel, slider, pvValue, rotBtn, ndiBtn]
@@ -310,6 +308,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         t.session.start()
         // v33: NDI is on for every phone unless it was switched off for that phone (remembered per phone)
         if UserDefaults.standard.object(forKey: "ndi.\(phoneId)") as? Bool ?? true { _ = applyNdi(t, on: true) }
+        t.session.audio.volume = Controller.gain(macVolPercent(t))
         save()
         if sel { select(tabs.count - 1) }
         refreshRecordUI()
@@ -341,7 +340,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         for o in tabs where o !== t { root.addSubview(o.view, positioned: .below, relativeTo: t.view) }
         t.session.sendResetVideo()
         applyAudio()
-        lastUserVol = .distantPast; lastVolPoll = .distantPast; pollVolume()
+        showVol()
         recordNameField.stringValue = tabs[i].nextRecordingName
         refreshTabs(); refreshStatus(); refreshRecordUI(); paintNdi()
         window.makeFirstResponder(t.view)
@@ -476,7 +475,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
                 "connected": tab.session.status == "LIVE",
                 "active": i == active,
                 "ndi": tab.session.ndi.isOn,
-                "ndi_name": tab.session.ndi.publishedName
+                "ndi_name": tab.session.ndi.publishedName,
+                "vol": self.macVolPercent(tab),
+                "level_in_db": tab.session.audio.levelDb,
+                "level_out_db": tab.session.audio.playedDb
             ]
         }
     }
@@ -605,72 +607,35 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         reshapeWindow(land)
     }
 
+    // v36 (Marko, 29.11.2026: "sound volume slider on screen copy is not actually changing the volume in the phone itself.
+    // It is just how application is receiving audio ... NDI is going pre fader full volume"): VOL is this phone's level on
+    // the Mac's speakers only, remembered per phone. The phone's own volume is never read or set any more; NDI and the
+    // recorder take the sound before VOL, mute and MONITOR.
+    /// 0..100 % to gain, a squared taper: 50 % = -12 dB, 10 % = -40 dB, 1 % = -80 dB, 0 = silent.
+    static func gain(_ percent: Int) -> Float { let x = Float(max(0, min(100, percent))) / 100; return x * x }
+    func macVolPercent(_ t: Tab) -> Int {
+        UserDefaults.standard.object(forKey: "macVol.\(t.phoneId)") as? Int ?? 100
+    }
+    func setMacVol(tab index: Int, percent: Int) throws -> [String: Any] {
+        guard tabs.indices.contains(index) else { throw ControlActionError.notFound("unknown tab \(index + 1)") }
+        let t = tabs[index]
+        let p = max(0, min(100, percent))
+        UserDefaults.standard.set(p, forKey: "macVol.\(t.phoneId)")
+        t.session.audio.volume = Controller.gain(p)
+        if index == active { showVol() }
+        logLine("VOL \(t.name): \(p) % (gain \(Controller.gain(p))), Mac speakers only; phone volume and NDI untouched")
+        return ["tab": index + 1, "phone": t.name, "vol": p]
+    }
+    func showVol() {
+        guard tabs.indices.contains(active) else { pvValue.stringValue = "—"; return }
+        let p = macVolPercent(tabs[active])
+        slider.doubleValue = Double(p)
+        pvValue.stringValue = "\(p) %"
+    }
     @objc func volumeChanged() {
-        lastUserVol = Date()
-        pvValue.stringValue = "\(Int(slider.doubleValue.rounded())) / \(Int(slider.maxValue))"
-        if NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .keyDown || NSApp.currentEvent == nil { setPhoneVolume(Int(slider.doubleValue.rounded())) }
+        guard tabs.indices.contains(active) else { return }
+        _ = try? setMacVol(tab: active, percent: Int(slider.doubleValue.rounded()))
     }
-    func parseVol(_ s: String) -> (Int, Int)? {
-        guard let r = s.range(of: "volume is ") else { return nil }
-        let rest = s[r.upperBound...]
-        let v = Int(rest.prefix(while: { $0.isNumber })) ?? -1
-        guard v >= 0, let r2 = rest.range(of: "..") else { return nil }
-        let mx = Int(rest[r2.upperBound...].prefix(while: { $0.isNumber })) ?? -1
-        return mx >= 0 ? (v, mx) : nil
-    }
-    func getVol(_ serial: String) -> (Int, Int)? {
-        parseVol(adb(serial, ["shell", "cmd", "media_session", "volume", "--stream", "3", "--get"], timeout: 8))
-    }
-    /// Sets the phone's media volume and reads it back; if `cmd media_session` does not take, the volume keys are pressed until it does.
-    func setPhoneVol(_ ser: String, _ target: Int) -> (Int, Int)? {
-        guard let (v0, mx) = getVol(ser) else { return nil }
-        let nv = max(0, min(mx, target))
-        if nv == v0 { return (v0, mx) }
-        _ = adb(ser, ["shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "\(nv)"], timeout: 10)
-        var back = getVol(ser)
-        for _ in 0..<6 where back?.0 != nv { usleep(300_000); back = getVol(ser) }      // the phone takes a moment to apply it
-        var how = "media_session"
-        if back?.0 != nv {
-            how = "keyevent"
-            var cur = back?.0 ?? v0
-            var n = 0
-            while cur != nv && n < 40 {
-                _ = adb(ser, ["shell", "input", "keyevent", cur < nv ? "24" : "25"], timeout: 6)
-                n += 1
-                usleep(250_000)
-                cur = getVol(ser)?.0 ?? cur
-            }
-            back = getVol(ser)
-        }
-        logLine("phone volume \(ser): \(v0) -> \(nv) via \(how), read back \(back.map { "\($0.0)" } ?? "?")")
-        return back
-    }
-    func setPhoneVolume(_ value: Int) {
-        guard tabs.indices.contains(active), !tabs[active].session.serial.isEmpty else { return }
-        let ser = tabs[active].session.serial
-        volBusy = true
-        DispatchQueue.global().async { [weak self] in
-            let r = self?.setPhoneVol(ser, value)
-            DispatchQueue.main.async { self?.volBusy = false; self?.lastUserVol = Date(); self?.show(r) }
-        }
-    }
-    func show(_ r: (Int, Int)?) {
-        guard let r = r else { pvValue.stringValue = "— / —"; return }
-        pvValue.stringValue = "\(r.0) / \(r.1)"
-        slider.maxValue = Double(max(1, r.1)); slider.doubleValue = Double(r.0)
-    }
-    /// About once a second: read the active phone's volume, so the slider follows its own buttons.
-    func pollVolume() {
-        if volBusy || Date().timeIntervalSince(lastUserVol) < 1.5 || Date().timeIntervalSince(lastVolPoll) < 1 { return }
-        guard tabs.indices.contains(active), !tabs[active].session.serial.isEmpty else { return }
-        lastVolPoll = Date(); volBusy = true
-        let ser = tabs[active].session.serial
-        DispatchQueue.global().async { [weak self] in
-            let r = self?.getVol(ser)
-            DispatchQueue.main.async { self?.volBusy = false; if let r = r, self?.tabs.indices.contains(self?.active ?? 0) == true, self?.tabs[self!.active].session.serial == ser { self?.show(r) } }
-        }
-    }
-
     // MARK: NDI (v33)
     /// The NDI name of a phone: its name (cleaned, no parentheses) + " Screen Copy", a number added when two phones share a name.
     func ndiName(for t: Tab) -> String {
@@ -994,7 +959,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
             permBtn.frame = NSRect(x: root.bounds.width - 148, y: root.bounds.height - 28, width: 104, height: 20)
         }
         refreshStatus()
-        pollVolume()
         paintRotation()
         if immersive && !cursorHidden && Date().timeIntervalSince(lastMouse) > 2 { NSCursor.hide(); cursorHidden = true }
         refreshTabs()
@@ -1002,7 +966,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
         if Date().timeIntervalSince(lastRecordStatusWrite) >= 1 { writeRecordStatus() }
         if Date().timeIntervalSince(lastLog) > 5 {
             lastLog = Date()
-            for t in tabs { logLine("\(t.title): \(t.session.status) \(t.session.width)x\(t.session.height) frames \(t.session.framesTotal) fps \(t.session.fps) \(t.session.audioState) packets \(t.session.audio.packets) level \(Int(t.session.audio.levelDb)) dB \(t.session.audio.statsLine()) \(t.session.ndi.statsLine())") }
+            for t in tabs { logLine("\(t.title): \(t.session.status) \(t.session.width)x\(t.session.height) frames \(t.session.framesTotal) fps \(t.session.fps) \(t.session.audioState) packets \(t.session.audio.packets) level \(Int(t.session.audio.levelDb)) dB VOL \(macVolPercent(t)) % played \(Int(t.session.audio.playedDb)) dB \(t.session.audio.statsLine()) \(t.session.ndi.statsLine())") }
         }
     }
 
@@ -1055,7 +1019,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
                 continue
             }
             if u.host == "tab", let n = Int(u.lastPathComponent) { panelShown = false; panel.isHidden = true; select(n - 1) }
-            if u.host == "volume", let n = Int(u.lastPathComponent) { setPhoneVolume(n) }
+            if u.host == "volume", let n = Int(u.lastPathComponent), tabs.indices.contains(active) { _ = try? setMacVol(tab: active, percent: n) }
+            // test hook: screencopy://testtone/<dBFS>?tab=N&seconds=S - the tab's sound replaced by a 1 kHz tone (see AudioOut.testTone)
+            if u.host == "testtone", let db = Double(u.lastPathComponent) {
+                var q: [String: String] = [:]
+                for it in URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? [] { if let v = it.value { q[it.name] = v } }
+                if let i = recordingTabIndex(q) { tabs[i].session.audio.testTone(dbfs: db, seconds: Double(q["seconds"] ?? "10") ?? 10) }
+            }
             if u.host == "audiorec", let n = Int(u.lastPathComponent), tabs.indices.contains(active) { tabs[active].session.audio.startRecording(seconds: max(1, min(120, n))) }
             if u.host == "jitter", let n = Int(u.lastPathComponent) { for t in tabs { t.session.audio.setFixedTarget(ms: n) } }
             if u.host == "mute" { muteClicked() }

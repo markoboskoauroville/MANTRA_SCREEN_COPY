@@ -45,7 +45,9 @@ final class Session {
     private var fmt: CMVideoFormatDescription?
     private var touchDown = false
     var clipboardSeq: UInt64 = 1
-    /// false (default): the phone stays silent, its sound goes only to the Mac (audio_source=playback, no audio_dup).
+    /// Sound: audio_source=playback with audio_dup=true: the phone keeps playing on its own speaker at its own volume (Marko
+    /// turns it down on the phone); the copy for the Mac goes through REMOTE_SUBMIX, a fixed-volume device on both phones
+    /// (dumpsys audio mFixedVolumeDevices 0x8000), so the phone's volume does not change what the Mac and NDI get.
 
     init(phoneId: String, routes: @escaping () -> [String]) {
         self.phoneId = phoneId

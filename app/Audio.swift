@@ -79,6 +79,15 @@ final class AudioOut {
     let recorder = Recorder()
     /// v33: the phone's sound to its NDI source, as received (before the Mac's mute, monitor and volume)
     var ndiTap: (([UInt8]) -> Void)?
+    /// v36: the level that really goes to the Mac's speakers (after VOL, mute and MONITOR), measured in render()
+    private(set) var playedDb: Double = -120
+    private var toneUntil = Date.distantPast, toneAmp: Double = 0, tonePhase: Double = 0
+    /// v36 test hook: for `seconds` the phone's packets of this tab are replaced, sample for sample and with their own
+    /// timing, by a 1 kHz sine at `dbfs` peak, so meters, Mac player, recorder and NDI can be measured with a known signal.
+    func testTone(dbfs: Double, seconds: Double) {
+        lock.lock(); toneAmp = pow(10, dbfs / 20); toneUntil = Date().addingTimeInterval(max(1, min(120, seconds))); lock.unlock()
+        logLine("audio: test tone 1 kHz \(dbfs) dBFS peak for \(Int(seconds)) s (replaces this phone's sound)")
+    }
     private let lock = NSLock()
     private let cap = 96000
     private var ringL = [Float](repeating: 0, count: 96000), ringR = [Float](repeating: 0, count: 96000)
@@ -138,9 +147,22 @@ final class AudioOut {
         logLine("audio: wrote ScreenCopyPhoneAudio.wav (received, \(a.count / 96000) s) and ScreenCopyPhoneAudioPlayed.wav (played, \(b.count / 96000) s)")
     }
 
-    func feed(_ bytes: [UInt8]) {
-        let frames = bytes.count / 4
+    func feed(_ phoneBytes: [UInt8]) {
+        let frames = phoneBytes.count / 4
         if frames == 0 { return }
+        var bytes = phoneBytes
+        lock.lock(); let toneOn = Date() < toneUntil, amp = toneAmp; lock.unlock()
+        if toneOn {
+            bytes.withUnsafeMutableBytes { raw in
+                let s = raw.bindMemory(to: Int16.self)
+                for i in 0..<frames {
+                    let v = Int16(max(-32767, min(32767, sin(tonePhase) * amp * 32767))).littleEndian
+                    s[2 * i] = v; s[2 * i + 1] = v
+                    tonePhase += 2 * Double.pi * 1000 / 48000
+                    if tonePhase > 2 * Double.pi { tonePhase -= 2 * Double.pi }
+                }
+            }
+        }
         recorder.write(bytes)
         ndiTap?(bytes)
         if !attached { AudioHub.shared.attach(src); attached = true }
@@ -209,6 +231,10 @@ final class AudioOut {
             depthSum += Double(count + n) / 48; depthN += 1; depthMin = min(depthMin, count + n)
         }
         if n < frames { for i in n..<frames { pl[i] = 0; pr[i] = 0 } }
+        var sq: Float = 0
+        for i in 0..<frames { sq += pl[i] * pl[i] + pr[i] * pr[i] }
+        let rmsOut = frames > 0 ? Double(sq / Float(frames * 2)).squareRoot() : 0
+        playedDb = max(rmsOut > 0.000001 ? 20 * log10(rmsOut) : -120, playedDb - 3)
         if Date() < recUntil { for i in 0..<frames { recOut.append(Int16(max(-1, min(1, pl[i])) * 32767)); recOut.append(Int16(max(-1, min(1, pr[i])) * 32767)) } }
         lock.unlock()
     }

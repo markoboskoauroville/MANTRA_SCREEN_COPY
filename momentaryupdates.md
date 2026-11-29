@@ -103,3 +103,7 @@
 (v34, 29.11.2026, same request: v33 was released and installed, then the NDI sound was measured arriving in bursts; v34 paces it. A new whole number because v33 had left the machine.)
 
 (v35, 29.11.2026, same request: with no receiver connected a source neither decodes nor sends; three sources cost about 37 % of a core for nobody in v34.)
+
+## 29.11.2026, Marko, v36: VOL is the Mac side only, NDI pre-fader at full level
+
+"Now next update is the problem with sound. I want to have independent control of the sound. So sound volume slider on screen copy is not actually changing the volume in the phone itself. It is just how application is receiving audio. In that sense, for example, I can totally put down the volume in my phone so it doesn't produce sound while I'm online and presenting my applications. But on this app Screen Copy, I can hear sound. It's like a pre fader thing... it's not remotely controlling phone. It's momentarily changing the sound level which is sent to the computer speakers or over NDI. And NDI output is again prefader from what is in the app. So if I want to quiet down the app, NDI is still receiving the sound. So I don't have sound from the app and from the NDI... NDI is going pre fader full volume. We don't need to control that volume because I can control it from OBS. So this is the idea: to present my Android application online with the sound and with the image."
