@@ -8,6 +8,9 @@
 // (scrcpy sends nothing while the phone's screen does not change, so the last picture is sent again): the declared
 // 30/1 is the real rate (MANTRA_MANIFEST modules/ndi-best-practice.md §4). While the phone is away: black, 5 per second.
 // The sound is the phone's own (playback capture, 48 kHz stereo), planar float, before the Mac's mute and monitor.
+// v34: the phone's sound packets arrive in bursts (picture and sound share one adb connection), so the sound goes through
+// a small buffer paced by the Mac's clock (100 ms on USB / Wi-Fi, 300 ms on Tailscale) and the picture is held back by
+// the same time, so lips and sound stay together. Cost: that much latency on the NDI output (the window is not delayed).
 //
 // The NDI runtime that NDI Tools installs (/usr/local/lib/libndi.dylib) is loaded with dlopen, as Meditation Room and
 // Sound Link do: no NDI SDK file is in this public repository and nothing of NDI is bundled in the release. Full NDI
@@ -98,6 +101,18 @@ final class NdiOut {
     private var dropping = false
     private var sizeW = 0, sizeH = 0
     private var decoded = 0, decodeErrors = 0, sentNew = 0, repeats = 0, blacks = 0, audioFrames = 0, drops = 0
+    // the picture waits in `frames` as long as the sound waits in its buffer, so both leave together (lip sync)
+    private var frames: [(t: UInt64, pb: CVPixelBuffer)] = []
+    // the sound: a small buffer paced by the Mac's clock, because the phone's packets arrive in bursts (one adb
+    // connection carries picture and sound): 100 ms on USB / Wi-Fi, 300 ms on Tailscale (Session sets it)
+    private let aCap = 96000
+    private var aL = [Float](repeating: 0, count: 96000), aR = [Float](repeating: 0, count: 96000)
+    private var aHead = 0, aCount = 0
+    private var aPrimed = false
+    private var aDue = 0.0
+    private var aTarget = 4800
+    private var lastAudioIn: UInt64 = 0
+    private var aUnderruns = 0, aTrims = 0
 
     // sendQ only
     private var sender: UnsafeMutableRawPointer?
@@ -105,6 +120,7 @@ final class NdiOut {
     private var black: [UInt8] = []
     private var blackW = 0, blackH = 0
     private var tickN = 0
+    private var lastTickNs: UInt64 = 0
 
     // decodeQ only
     private var vt: VTDecompressionSession?
@@ -143,7 +159,7 @@ final class NdiOut {
                 if let v = vt { VTDecompressionSessionInvalidate(v) }
                 vt = nil; vtFormat = nil; waitKey = true
             }
-            lock.lock(); latest = nil; fresh = false; _published = ""; lock.unlock()
+            lock.lock(); latest = nil; fresh = false; _published = ""; frames = []; aCount = 0; aPrimed = false; lock.unlock()
             logLine("ndi: OFF '\(name)'")
             return true
         }
@@ -171,11 +187,16 @@ final class NdiOut {
         return true
     }
 
+    /// The sound buffer for this route: 100 ms (USB, Wi-Fi) or 300 ms (Tailscale, where packets come up to 700 ms apart).
+    func setAudioTarget(ms: Int) {
+        lock.lock(); aTarget = max(20, min(1000, ms)) * 48; aPrimed = false; lock.unlock()
+    }
+
     func shutdown() { if isOn { set(false, name: publishedName) } }
 
     /// The stream is LIVE or not (Session.set). Away = black frames, the last picture is dropped.
     func setLive(_ live: Bool) {
-        lock.lock(); _live = live; if !live { latest = nil; fresh = false }; lock.unlock()
+        lock.lock(); _live = live; if !live { latest = nil; fresh = false; frames = []; aCount = 0; aPrimed = false }; lock.unlock()
     }
 
     // MARK: video in (the Session's video thread)
@@ -233,7 +254,8 @@ final class NdiOut {
             guard let self = self else { return }
             self.lock.lock()
             if status == noErr, let img = image {
-                self.latest = img; self.fresh = true; self.decoded += 1
+                self.frames.append((t: DispatchTime.now().uptimeNanoseconds, pb: img)); self.decoded += 1
+                if self.frames.count > 90 { self.frames.removeFirst(self.frames.count - 90) }
                 self.lock.unlock()
                 self.badInARow = 0
             } else {
@@ -263,7 +285,15 @@ final class NdiOut {
     private func tick() {
         guard let s = sender, let fv = NdiRuntime.shared.fVideo else { return }
         tickN += 1
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let dt = lastTickNs == 0 ? 0 : Double(nowNs &- lastTickNs) / 1e9
+        lastTickNs = nowNs
+        pumpAudio(dt: min(dt, 0.2), now: nowNs)
         lock.lock()
+        // the picture is held back as long as the sound is (only while sound arrives)
+        let soundOn = nowNs &- lastAudioIn < 1_000_000_000
+        let delay = soundOn ? UInt64(aTarget) * 1_000_000_000 / 48000 : 0
+        while let f = frames.first, f.t &+ delay <= nowNs { latest = f.pb; fresh = true; frames.removeFirst() }
         let pb = latest, isFresh = fresh, live = _live
         fresh = false
         let lw = sizeW, lh = sizeH
@@ -302,41 +332,63 @@ final class NdiOut {
 
     // MARK: sound in (the Session's audio thread): 16-bit 48 kHz stereo interleaved, before the Mac's mute and volume
     func audio(_ bytes: [UInt8]) {
-        guard isOn else { return }
         let n = bytes.count / 4
         if n == 0 { return }
-        var planar = [Float](repeating: 0, count: n * 2)
+        lock.lock(); defer { lock.unlock() }
+        guard _on else { return }
+        lastAudioIn = DispatchTime.now().uptimeNanoseconds
+        if aCount + n > aCap { let d = aCount + n - aCap; aHead = (aHead + d) % aCap; aCount -= d }
+        var w = (aHead + aCount) % aCap
         bytes.withUnsafeBytes { raw in
             let s = raw.bindMemory(to: Int16.self)
             for i in 0..<n {
-                planar[i] = Float(Int16(littleEndian: s[2 * i])) / 32768
-                planar[n + i] = Float(Int16(littleEndian: s[2 * i + 1])) / 32768
+                aL[w] = Float(Int16(littleEndian: s[2 * i])) / 32768
+                aR[w] = Float(Int16(littleEndian: s[2 * i + 1])) / 32768
+                w += 1; if w == aCap { w = 0 }
             }
         }
-        let pl = planar
-        sendQ.async { [weak self] in
-            guard let self = self, let s = self.sender, let fa = NdiRuntime.shared.fAudio else { return }
-            var off = 0, sent = 0
-            while off < n {                     // frames of at most 20 ms (960 samples)
-                let m = min(960, n - off)
-                var chunk = [Float](repeating: 0, count: m * 2)
-                for i in 0..<m { chunk[i] = pl[off + i]; chunk[m + i] = pl[n + off + i] }
-                chunk.withUnsafeMutableBufferPointer { p in
-                    var fr = NdiAudioFrame(sample_rate: 48000, no_channels: 2, no_samples: Int32(m), timecode: Int64.max,
-                                           p_data: p.baseAddress, channel_stride_in_bytes: Int32(m * 4), p_metadata: nil, timestamp: 0)
-                    withUnsafePointer(to: &fr) { fa(s, UnsafeRawPointer($0)) }
-                }
-                off += m; sent += 1
+        aCount += n
+    }
+
+    /// sendQ, every tick: as many samples as the Mac's clock says are due, once `aTarget` are buffered. Too much buffered
+    /// (the phone's clock runs a little fast, or a burst after a stall) is trimmed back to the target; too little waits
+    /// for the target again.
+    private func pumpAudio(dt: Double, now: UInt64) {
+        guard let s = sender, let fa = NdiRuntime.shared.fAudio else { return }
+        lock.lock()
+        if !aPrimed && aCount >= aTarget { aPrimed = true; aDue = 0 }
+        guard aPrimed else { lock.unlock(); return }
+        if aCount > aTarget + 7200 { let d = aCount - aTarget; aHead = (aHead + d) % aCap; aCount -= d; aTrims += 1 }
+        aDue += dt * 48000
+        var n = Int(aDue)
+        if n > aCount { n = aCount; aPrimed = false; aUnderruns += 1; aDue = 0 } else { aDue -= Double(n) }
+        if n <= 0 { lock.unlock(); return }
+        var planar = [Float](repeating: 0, count: n * 2)
+        var r = aHead
+        for i in 0..<n { planar[i] = aL[r]; planar[n + i] = aR[r]; r += 1; if r == aCap { r = 0 } }
+        aHead = r; aCount -= n
+        lock.unlock()
+        var off = 0, sent = 0
+        while off < n {                         // frames of at most 20 ms (960 samples)
+            let m = min(960, n - off)
+            var chunk = [Float](repeating: 0, count: m * 2)
+            for i in 0..<m { chunk[i] = planar[off + i]; chunk[m + i] = planar[n + off + i] }
+            chunk.withUnsafeMutableBufferPointer { p in
+                var fr = NdiAudioFrame(sample_rate: 48000, no_channels: 2, no_samples: Int32(m), timecode: Int64.max,
+                                       p_data: p.baseAddress, channel_stride_in_bytes: Int32(m * 4), p_metadata: nil, timestamp: 0)
+                withUnsafePointer(to: &fr) { fa(s, UnsafeRawPointer($0)) }
             }
-            self.lock.lock(); self.audioFrames += sent; self.lock.unlock()
+            off += m; sent += 1
         }
+        lock.lock(); audioFrames += sent; lock.unlock()
     }
 
     /// One line for the 5 s log; the counters start again.
     func statsLine() -> String {
         lock.lock(); defer { lock.unlock() }
         guard _on else { return "ndi off" }
-        let s = "ndi '\(_published)' \(sizeW)x\(sizeH) decoded \(decoded) sent \(sentNew) repeated \(repeats) black \(blacks) audio frames \(audioFrames) errors \(decodeErrors) drops \(drops)"
+        let s = "ndi '\(_published)' \(sizeW)x\(sizeH) decoded \(decoded) sent \(sentNew) repeated \(repeats) black \(blacks) audio frames \(audioFrames) buffer \(aCount / 48)/\(aTarget / 48) ms underruns \(aUnderruns) trims \(aTrims) errors \(decodeErrors) drops \(drops)"
+        aUnderruns = 0; aTrims = 0
         decoded = 0; sentNew = 0; repeats = 0; blacks = 0; audioFrames = 0; decodeErrors = 0; drops = 0
         return s
     }

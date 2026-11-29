@@ -208,6 +208,7 @@ final class Session {
         let rawOnly = UserDefaults.standard.bool(forKey: "rawAudio.\(phoneId)")
         useOpus = slow && !rawOnly
         audio.setRoute(slow: slow)
+        ndi.setAudioTarget(ms: slow ? 300 : 100)
         let media = slow ? "max_size=1600 video_bit_rate=2000000 max_fps=30" : "max_size=1920 video_bit_rate=8000000 max_fps=60"
         let acodec = useOpus ? "audio_codec=opus audio_bit_rate=128000" : "audio_codec=raw"
         logLine("\(serial): route \(linkName2(serial)): \(media) \(acodec)")
