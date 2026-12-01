@@ -43,3 +43,6 @@
 - AVAudioEngine stops itself on any configuration change (device switched, unplugged, sample rate) and posts AVAudioEngineConfigurationChange; if nobody restarts it the app is silent forever while everything else (meters, NDI, recorder) looks alive. Rebuild on the notification, on a default-output change, and with a watchdog on the render timestamp.
 - Diagnose before restarting: received level vs played level and the jitter depth (0 with trims rising = the render stopped) told the whole story; a restart would have erased it.
 - A test hook that stops the engine without a notification proves the watchdog without touching anyone's audio devices.
+
+## v39 (1.12.2026): Tailscale found the phone, but could not connect
+- Tailscale discovery was already there; the phone answered `tailscale ping` while port 5555 refused: `adb tcpip 5555` is lost at every phone restart and cannot be switched on over Tailscale. The app now switches it on whenever a phone is here by USB or Wi-Fi, and the tab says why it cannot connect.
