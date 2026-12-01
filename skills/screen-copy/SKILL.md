@@ -17,3 +17,4 @@ description: Screen Copy (Mantra), the Mac app that mirrors Marko's Android phon
 - 14.11.2026 v21: Wi-Fi relay, rotation seen through, auto-rotate off while connected; stress-tested on Nothing (USB) and Pixel (Wi-Fi relay).
 - 29.11.2026 v33-v35: NDI output per phone, NDI button (green = on), VOL label; probe 30/30 OK on Pixel, Nothing, emulator; reconnect kept the receiver.
 - 29.11.2026 v36: VOL on the Mac only, NDI pre-fader full level; measured with the test tone (NDI -23.0 at VOL 0, 3 %, MONITOR off, tab hidden).
+- 1.12.2026 v39: remote access (adb tcpip 5555) is switched on by itself over USB / Wi-Fi; a phone restart loses it. A refused 5555 with a good `tailscale ping` means exactly that. Test the route alone with `scrcpy -s <tailscale ip>:5555 --no-window --audio-dup --time-limit=12 --record=...`.

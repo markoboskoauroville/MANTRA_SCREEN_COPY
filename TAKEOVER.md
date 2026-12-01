@@ -140,3 +140,6 @@ Marko: "Right now I don't have sound. I play my bells and I don't have sound on 
 
 ## Where it stopped (1.12.2026, v39 installed)
 keepRemoteAccess (Discovery.swift) runs `adb tcpip 5555` on USB / Wi-Fi phones whose service.adb.tcp.port is not 5555; hint() puts the reason on the tab (tsIP.<serial> in UserDefaults, seeded by hand for both phones). Seen: the hint on the Nothing tab. NOT verified: the automatic switch-on and a v39 connection over Tailscale (no phone was reachable: Nothing 5555 refused, Pixel offline on Tailscale).
+
+### Verified later on 1.12.2026
+The automatic switch-on worked on the Nothing over USB (log "remote access: ... restarting in TCP mode port: 5555", 14:17), the app connected 100.67.149.40:5555, and a 12 s scrcpy recording over Tailscale (DERP Frankfurt, about 170 ms per adb shell) delivered full Opus sound and video. Not seen: the app's own tab playing over Tailscale alone (USB was plugged in and wins), the Pixel.
