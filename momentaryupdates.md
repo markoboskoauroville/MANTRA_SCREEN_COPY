@@ -111,3 +111,8 @@
 ## 29.11.2026, Marko, v37: no sound on the computer
 
 "Right now I don't have sound. I play my bells and I don't have sound on the computer. What's going on? Please fix this."
+
+## 1.12.2026, Marko, v39: find the phone over Tailscale and connect over the internet
+
+"also update screen copy mantra so it finds phone over tail scane network and connect to it over internet"
+"tail scale network"

@@ -1,6 +1,6 @@
 import AppKit
 
-let VERSION = 38
+let VERSION = 39
 let APP_NAME = "Screen Copy (Mantra)"
 let NDI_GREEN = NSColor(red: 0.20, green: 0.80, blue: 0.36, alpha: 1)
 
@@ -1002,7 +1002,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTex
     }
 
     func refreshStatus() {
-        for t in tabs { t.view.showNote(t.session.status == "LIVE" ? nil : t.session.status) }
+        for t in tabs { t.view.showNote(t.session.status == "LIVE" ? nil : (Discovery.shared.hint(t.phoneId) ?? t.session.status)) }
         guard let t = tabs.indices.contains(active) ? tabs[active] : nil else { status.stringValue = Discovery.shared.firstDone ? "NO PHONE FOUND · PLUG ONE IN OR TURN ON ITS WI-FI DEBUGGING" : "LOOKING FOR PHONES…"; return }
         let s = t.session
         let db = s.audio.levelDb <= -100 ? "silent" : "\(Int(s.audio.levelDb)) dB"

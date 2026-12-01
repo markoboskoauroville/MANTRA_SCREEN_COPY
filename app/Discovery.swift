@@ -77,6 +77,8 @@ final class Discovery {
     private var phones: [String: Phone] = [:]
     private var info: [String: (id: String, name: String)] = [:]
     var onChange: (() -> Void)?
+    private var tsPeers: [String: (online: Bool, open: Bool)] = [:]    // Android Tailscale peers by address (v39)
+    private var tcpipAsked: [String: Date] = [:]
     var firstDone = false
     private var scanRequested = true
     private var running = false
@@ -110,6 +112,27 @@ final class Discovery {
         return (phones[id]?.routes ?? []).sorted { (linkRank($0.link), $0.rtt) < (linkRank($1.link), $1.rtt) }.map { $0.addr }
     }
     func name(_ id: String) -> String? { lock.lock(); defer { lock.unlock() }; return phones[id]?.name }
+    /// Why a phone with no route cannot be reached over Tailscale; nil when there is a route or nothing is known.
+    func hint(_ id: String) -> String? {
+        guard let ip = UserDefaults.standard.string(forKey: "tsIP.\(id)") else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard (phones[id]?.routes ?? []).isEmpty, let p = tsPeers[ip] else { return nil }
+        if !p.online { return "NOT ON TAILSCALE\nOpen Tailscale on the phone" }
+        if !p.open { return "ON TAILSCALE, REMOTE ACCESS IS OFF\nConnect it once by USB or the same Wi-Fi" }
+        return nil
+    }
+
+    /// `adb tcpip 5555` does not survive a phone restart. Whenever a phone is here by USB or Wi-Fi, switch it on again,
+    /// so that Tailscale works from anywhere afterwards (v39). The emulator and Tailscale routes are left alone.
+    private func keepRemoteAccess(_ serial: String) {
+        if serial.hasPrefix("emulator-") || linkName2(serial) == "Tailscale" || Relay.shared.target(of: serial) != nil { return }
+        if let last = tcpipAsked[serial], Date().timeIntervalSince(last) < 120 { return }
+        let r = runCmd(ADB, ["-s", serial, "shell", "getprop", "service.adb.tcp.port"], timeout: 8)
+        let port = r.1.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.0 == 0, port != "5555" else { return }
+        tcpipAsked[serial] = Date()
+        logLine("remote access: \(serial) port '\(port)', switching on: \(adb(serial, ["tcpip", "5555"], timeout: 15).trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
 
     private func cycle(scan: Bool) {
         if scan { findNetworkPhones() }
@@ -126,6 +149,11 @@ final class Discovery {
                 info[e.serial] = (id, nm)
             }
             let inf = info[e.serial]!
+            if linkName2(e.serial) == "Tailscale" {
+                let real = Relay.shared.target(of: e.serial) ?? e.serial
+                UserDefaults.standard.set(String(real.split(separator: ":")[0]), forKey: "tsIP.\(inf.id)")
+            }
+            if scan { keepRemoteAccess(e.serial) }
             let t0 = Date()
             _ = adb(e.serial, ["shell", "true"], timeout: 5)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
@@ -160,10 +188,17 @@ final class Discovery {
         if FileManager.default.fileExists(atPath: ts) {
             let out = runCmd(ts, ["status", "--json"], timeout: 6).1
             if let d = out.data(using: .utf8), let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let peers = j["Peer"] as? [String: Any] {
+                var seen: [String: (online: Bool, open: Bool)] = [:]
                 for (_, v) in peers {
                     guard let p = v as? [String: Any], (p["OS"] as? String)?.lowercased() == "android", let ips = p["TailscaleIPs"] as? [String] else { continue }
-                    for ip in ips where !ip.contains(":") && tcpOpen(ip, 5555, timeoutMs: 1200) { candidates.insert("\(ip):5555") }
+                    let online = p["Online"] as? Bool ?? false
+                    for ip in ips where !ip.contains(":") {
+                        let reachable = online && tcpOpen(ip, 5555, timeoutMs: 1200)
+                        seen[ip] = (online, reachable)
+                        if reachable { candidates.insert("\(ip):5555") }
+                    }
                 }
+                lock.lock(); tsPeers = seen; lock.unlock()
             }
         }
         for c in candidates where !known.contains(c) {
