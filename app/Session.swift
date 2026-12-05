@@ -81,10 +81,9 @@ final class Session {
     func restorePhone() {
         let key = "autoRotate.\(phoneId)"
         guard !serial.isEmpty else { return }
-        let auto = UserDefaults.standard.string(forKey: key) ?? "0"
-        _ = adb(serial, ["shell", "cmd window set-ignore-orientation-request -d 0 false; cmd window fixed-to-user-rotation -d 0 default; cmd window user-rotation -d 0 lock 0; settings put system accelerometer_rotation \(auto)"], timeout: 6)
+        _ = adb(serial, ["shell", "cmd window set-ignore-orientation-request -d 0 false; cmd window fixed-to-user-rotation -d 0 default; cmd window user-rotation -d 0 lock 0"], timeout: 6)
         UserDefaults.standard.removeObject(forKey: key)
-        logLine("\(serial): phone restored (portrait, auto-rotate \(auto))")
+        logLine("\(serial): phone restored (portrait, auto-rotate left as it is)")
     }
 
     func stop() {
